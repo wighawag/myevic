@@ -149,7 +149,15 @@ __myevic__ void RTCEpochToTime( S_RTC_TIME_DATA_T *d, const time_t *t )
 
 //=============================================================================
 
-__myevic__ int RTCEnableAccess()
+// Which wait timed out in the last failed RTCSpareAccess(), for the puff
+// limiter's diagnostic page: 1 = RWENF never cleared, 2 = RWENF never set
+// after the key, 3 = SPRRWRDY never set. Only meaningful right after a
+// failure.
+static uint8_t rtc_fail_stage;
+
+// s scales every timeout by 2^s. Stock callers pass 0, which is upstream's
+// budget unchanged; only the limiter's seal retries ask for more.
+__myevic__ int RTCEnableAccess( int s )
 {
 	// Wait RWENF bit is cleared
 	// and enable RWENF bit (Access Enable bit) again
@@ -158,7 +166,10 @@ __myevic__ int RTCEnableAccess()
 
 	// Potential waiting time is 1024 RTC cycles
 	// If the RTC is driven by the LIRC, it's 0.1024s
-	c = 102400;
+	// (at a nominal 10kHz; the LIRC is far from nominal, which is one
+	// reason the limiter retries with a larger s.)
+	rtc_fail_stage = 1;
+	c = 102400 << s;
 	while( ( RTC->RWEN & RTC_RWEN_RWENF_Msk ) )
 	{
 		if ( !--c ) return 0;
@@ -168,7 +179,8 @@ __myevic__ int RTCEnableAccess()
 	RTC->RWEN = RTC_WRITE_KEY;
 	// Wait RWENF bit is set and user can access
 	// the protected-register of RTC from now on
-	c = 10000;
+	rtc_fail_stage = 2;
+	c = 10000 << s;
 	while( !( RTC->RWEN & RTC_RWEN_RWENF_Msk ) )
 	{
 		if ( !--c ) return 0;
@@ -179,16 +191,17 @@ __myevic__ int RTCEnableAccess()
 }
 
 
-__myevic__ int RTCSpareAccess()
+__myevic__ int RTCSpareAccess( int s )
 {
 	int c;
 
-	if ( !RTCEnableAccess() )
+	if ( !RTCEnableAccess( s ) )
 		return 0;
 
 	RTC->SPRCTL |= RTC_SPRCTL_SPRRWEN_Msk;
 
-	c = 10000;
+	rtc_fail_stage = 3;
+	c = 10000 << s;
 	while( !( RTC->SPRCTL & RTC_SPRCTL_SPRRWRDY_Msk ) )
 	{
 		if ( !--c ) return 0;
@@ -206,7 +219,7 @@ __myevic__ void RTCWriteRegister( uint32_t r, uint32_t v )
 	if ( gFlags.noclock )
 		return;
 
-	if ( RTCSpareAccess() )
+	if ( RTCSpareAccess( 0 ) )
 	{
 		RTC_WRITE_SPARE_REGISTER( r, v );
 
@@ -228,7 +241,7 @@ __myevic__ uint32_t RTCReadRegister( uint32_t r )
 	if ( gFlags.noclock )
 		return 0;
 
-	if ( RTCSpareAccess() )
+	if ( RTCSpareAccess( 0 ) )
 	{
 		v = RTC_READ_SPARE_REGISTER( r );
 
@@ -237,6 +250,89 @@ __myevic__ uint32_t RTCReadRegister( uint32_t r )
 	}
 
 	return v;
+}
+
+//-----------------------------------------------------------------------------
+// Puff limiter support. Everything above caches spare registers forever
+// and reports no errors, which is fine for the stock counters but means a
+// dropped write is invisible. These two exist so the clock seal can be
+// checked against the hardware itself.
+//-----------------------------------------------------------------------------
+
+// Read spare register r from the hardware, ignoring and NOT updating the
+// cache, with timeouts scaled by 2^s. Returns 0 and stores the value on
+// success, else the failing stage (1-3 as rtc_fail_stage, 5 = no RTC).
+__myevic__ int RTCReadRegisterRaw( uint32_t r, uint32_t *v, int s )
+{
+	if ( gFlags.noclock || !gFlags.rtcinit )
+		return 5;
+
+	if ( !RTCSpareAccess( s ) )
+		return rtc_fail_stage;
+
+	*v = RTC_READ_SPARE_REGISTER( r );
+	return 0;
+}
+
+// Report what the cache holds for r. Returns 1 and stores the value if r
+// is cached, 0 if the next RTCReadRegister() would go to the hardware.
+__myevic__ int RTCCachedRegister( uint32_t r, uint32_t *v )
+{
+	if ( !( cache_flags & ( 1 << r ) ) )
+		return 0;
+
+	*v = spare_cache[r];
+	return 1;
+}
+
+// Write v to spare register r and confirm it by reading the hardware back,
+// past the cache. Try n uses timeouts scaled by 2^(n-1); the read-back's own
+// access wait (RWENF has to lapse again first) gives the write time to land
+// in the RTC domain before it is checked.
+//
+// The cache entry is dropped before the first try and set again only from
+// a verified write. A failed seal therefore can never leave a stale "good"
+// value in RAM: the next RTCReadRegister() asks the hardware, and whatever
+// the hardware really holds decides.
+//
+// Returns the try that verified (1..tries), or minus the failing stage of
+// the last try: -1..-3 as rtc_fail_stage, -4 = read back a different
+// value, -5 = no RTC.
+__myevic__ int RTCWriteRegisterVerified( uint32_t r, uint32_t v, int tries )
+{
+	uint32_t rb;
+	int s, e;
+
+	if ( gFlags.noclock || !gFlags.rtcinit )
+		return -5;
+
+	cache_flags &= ~( 1 << r );
+
+	e = 4;
+	for ( s = 0 ; s < tries ; ++s )
+	{
+		if ( !RTCSpareAccess( s ) )
+		{
+			e = rtc_fail_stage;
+			continue;
+		}
+
+		RTC_WRITE_SPARE_REGISTER( r, v );
+
+		e = RTCReadRegisterRaw( r, &rb, s );
+		if ( e ) continue;
+
+		if ( rb == v )
+		{
+			cache_flags |= ( 1 << r );
+			spare_cache[r] = v;
+			return s + 1;
+		}
+
+		e = 4;
+	}
+
+	return -e;
 }
 
 __myevic__ void RTCSetReferenceDate( time_t *t )
@@ -363,7 +459,7 @@ __myevic__ void RTCStart( S_RTC_TIME_DATA_T *d )
 	{
 		// Checking that we correctly get access to the RTC registers
 		// should be a good test.
-		if ( !RTCEnableAccess() )
+		if ( !RTCEnableAccess( 0 ) )
 		{
 			// In case we did not acces to the protected registers,
 			// disable X32 usage and  re-init the RTC with the LIRC.
@@ -394,15 +490,18 @@ __myevic__ void RTCStart( S_RTC_TIME_DATA_T *d )
 
 //=============================================================================
 
-__myevic__ void SetRTC( S_RTC_TIME_DATA_T *rtd )
+// Load a time into the RTC WITHOUT touching the puff limiter's seal.
+// Returns 0 if there is no clock to set. SetRTC() is this plus the seal;
+// RTCAdjustClock() uses this alone, see there.
+__myevic__ static int RTCSetTime( S_RTC_TIME_DATA_T *rtd )
 {
 	time_t t;
 
 	if ( !gFlags.rtcinit )
-		return;
+		return 0;
 
 	if ( gFlags.noclock )
-		return;
+		return 0;
 
 	__set_PRIMASK( 1 );
 
@@ -418,6 +517,14 @@ __myevic__ void SetRTC( S_RTC_TIME_DATA_T *rtd )
 	sleep_ticks = 0;
 
 	__set_PRIMASK( 0 );
+
+	return 1;
+}
+
+__myevic__ void SetRTC( S_RTC_TIME_DATA_T *rtd )
+{
+	if ( !RTCSetTime( rtd ) )
+		return;
 
 	// Seal the clock for the puff limiter. This is the ONLY place the seal is
 	// written, and deliberately so: it must mean "a human or evic-usb set this
@@ -494,7 +601,13 @@ __myevic__ void RTCAdjustClock( int seconds )
 
 		GetRTC( &rtd );
 		adj_frac = ( adj_10k + ClockCorrection ) % 10000;
-		SetRTC( &rtd );
+		// Re-load the RTC with the time it already shows, folding in the
+		// drift correction. This must NOT seal: it runs on its own on every
+		// deep sleep of a box without the 32kHz crystal (RTCSleep()) and on
+		// USB reboot, so sealing here would re-bless a clock that had just
+		// been reset by a battery pull. The seal is left exactly as it was,
+		// since writing the date does not touch the spare registers.
+		RTCSetTime( &rtd );
 		adj_10k = adj_frac;
 
 		if ( gFlags.has_x32 )

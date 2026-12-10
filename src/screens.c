@@ -904,8 +904,20 @@ __myevic__ void ShowPuffLimit()
 			break;
 
 		case PL_BLOCK_NOCLOCK:
-			DrawStringCentered( String_No, 24 );
-			DrawStringCentered( String_Clock, 34 );
+		case PL_BLOCK_SEALFAIL:
+			// SEALFAIL is the same lockout; it only says that the clock WAS
+			// set this power-on but the seal did not verify, so "No Clock"
+			// would send the wearer to set a time they just set.
+			if ( s.reason == PL_BLOCK_SEALFAIL )
+			{
+				DrawStringCentered( String_Seal, 24 );
+				DrawStringCentered( String_Failed, 34 );
+			}
+			else
+			{
+				DrawStringCentered( String_No, 24 );
+				DrawStringCentered( String_Clock, 34 );
+			}
 			// The only way out of a fail-closed lockout is to set the clock
 			// again, because that is the one place the seal is written
 			// (SetRTC()). Say so: nothing else on the device hints at it,

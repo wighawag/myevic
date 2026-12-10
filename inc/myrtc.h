@@ -51,6 +51,11 @@ extern void SetRTC( S_RTC_TIME_DATA_T *rtd );
 extern void RTCWriteRegister( uint32_t r, uint32_t v );
 extern uint32_t RTCReadRegister( uint32_t r );
 
+// Cache-bypassing access, for the puff limiter's clock seal. See myrtc.c.
+extern int RTCReadRegisterRaw( uint32_t r, uint32_t *v, int s );
+extern int RTCCachedRegister( uint32_t r, uint32_t *v );
+extern int RTCWriteRegisterVerified( uint32_t r, uint32_t v, int tries );
+
 extern void RTCTimeToEpoch( time_t *t, const S_RTC_TIME_DATA_T *d );
 extern void RTCEpochToTime( S_RTC_TIME_DATA_T *d, const time_t *t );
 

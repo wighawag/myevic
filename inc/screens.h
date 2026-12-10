@@ -330,6 +330,17 @@ extern const uint8_t String_Closed[];
 extern const uint8_t String_ClockLost[];
 extern const uint8_t String_Open[];
 extern const uint8_t String_Puffs[];
+extern const uint8_t String_Diag[];
+extern const uint8_t String_RtcInit[];
+extern const uint8_t String_NoClock[];
+extern const uint8_t String_Year[];
+extern const uint8_t String_Trust[];
+extern const uint8_t String_Seal[];
+extern const uint8_t String_Failed[];
+extern const uint8_t String_Hardware[];
+extern const uint8_t String_Cache[];
+extern const uint8_t String_OK[];
+extern const uint8_t String_Err[];
 
 
 //==============================================================================

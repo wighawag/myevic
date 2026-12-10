@@ -40,9 +40,18 @@
 // The seal is written ONLY by SetRTC(), i.e. when the time is deliberately
 // set from the menu or over USB. It is deliberately NOT written at boot:
 // self-sealing at startup would re-bless a clock that had just been reset,
-// which is precisely the case being defended against.
+// which is precisely the case being defended against. Nor by
+// RTCAdjustClock() (deep sleep without the crystal, USB reboot, the clock
+// fine-adjust screen), which reloads the RTC with the time it already shows
+// and leaves the seal as it was.
 #define RTCSPARE_PL_SEAL        3
 #define PL_SEAL_MAGIC           0x504C3031      // "PL01"
+
+// The seal write is read back from the hardware and retried this many
+// times, each try with twice the previous try's RTC access timeouts.
+// Field result: the time showed correct but the seal never took, and the
+// stock write path drops a write silently when an access wait times out.
+#define PL_SEAL_TRIES           3
 
 // Any RTC year below this is treated as a reset clock. The M451 RTC counts
 // from 2000, so a cold RTC reads far below this.
@@ -72,8 +81,11 @@
 
 // Compile-time defaults, applied when the dataflash copy is absent or fails
 // validation. Override at build time, e.g. -DPL_DEFAULT_FAIL_CLOSED=0.
+// The limiter starts OFF, and the wearer turns it on from the Limit menu.
+// PLValidate() also forces it OFF on a device coming from stock firmware,
+// whatever this is set to.
 #ifndef PL_DEFAULT_ENABLED
-#define PL_DEFAULT_ENABLED      1
+#define PL_DEFAULT_ENABLED      0
 #endif
 #ifndef PL_DEFAULT_FAIL_CLOSED
 #define PL_DEFAULT_FAIL_CLOSED  1
@@ -104,7 +116,9 @@ enum
 	PL_ALLOW = 0,
 	PL_BLOCK_WINDOW,        // per-window allowance spent
 	PL_BLOCK_SCHEDULE,      // outside permitted hours
-	PL_BLOCK_NOCLOCK        // clock untrusted, fail-closed, allowance spent
+	PL_BLOCK_NOCLOCK,       // clock untrusted, fail-closed, allowance spent
+	PL_BLOCK_SEALFAIL       // same decision as NOCLOCK, but this power-on's
+	                        // last attempt to seal the clock failed to verify
 };
 
 //-------------------------------------------------------------------------
@@ -146,5 +160,30 @@ extern void PLCountPuff( void );
 
 // Latched result of the last PLCheckFire(), for display.
 extern void PLGetStatus( PLStatus_t *s );
+
+//-------------------------------------------------------------------------
+// Diagnostics, for the read-only Diag page in the Limit menu. A snapshot,
+// taken on entry and on each click, so the slow RTC accesses happen on a
+// button press and never from a draw.
+//-------------------------------------------------------------------------
+typedef struct
+{
+	uint8_t     rtcinit;        // gFlags.rtcinit
+	uint8_t     noclock;        // gFlags.noclock
+	uint8_t     has_x32;        // gFlags.has_x32
+	uint8_t     trusted;        // what the gate would decide right now
+	int8_t      seal;           // last seal this power-on: 0 none tried,
+	                            // 1..PL_SEAL_TRIES verified on that try,
+	                            // <0 failed (see RTCWriteRegisterVerified)
+	uint8_t     hwErr;          // 0 = hw valid, else RTCReadRegisterRaw() stage
+	uint8_t     cached;         // 1 = cache valid
+	uint16_t    year;           // GetRTC() year, 0 if no clock
+	uint32_t    hw;             // seal register as read from the hardware
+	uint32_t    cache;          // seal register as held in the RAM cache
+}
+PLDiag_t;
+
+extern void PLDiagSnapshot( void );
+extern const PLDiag_t *PLGetDiag( void );
 
 #endif // __PUFFLIMIT_H__

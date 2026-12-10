@@ -38,6 +38,14 @@ static PLStatus_t PLStatus;
 // wearer would want flagged.
 static uint8_t PLClockLossSeen;
 
+// Result of the last PLSealClock() this power-on, as returned by
+// RTCWriteRegisterVerified(): 0 = never tried, >0 = verified on that try,
+// <0 = failed. Not persisted: after a reboot nothing is known, and the
+// refusal screen falls back to "No Clock".
+static int8_t PLSealResult;
+
+static PLDiag_t PLDiag;
+
 //-------------------------------------------------------------------------
 
 __myevic__ void PLResetDefaults()
@@ -64,13 +72,31 @@ __myevic__ void PLValidate()
 {
 	int dirty = 0;
 
+	// Never initialised. A device flashed over stock firmware keeps its
+	// params page (magic and CRC still match), so PLResetDefaults() never
+	// runs and these fields hold whatever stock left there: on a stock
+	// Predator W078 dump, 0xE7..0xF7 are all zero. The menu cannot produce
+	// a zero limit or a zero window, so both zero means "never set". Apply
+	// the compile-time defaults, but with the limiter OFF whatever the build
+	// says: it must not start enforcing on someone who never configured it,
+	// and when they do enable it, fail-closed and a sane limit are already
+	// in place.
+	if ( dfPLMaxPuffs == 0 && dfPLWindowSecs == 0 )
+	{
+		PLResetDefaults();
+		dfPLFlags &= ~PL_FLAG_ENABLED;
+		dirty = 1;
+	}
+
 	if ( dfPLWindowSecs < PL_MIN_WINDOW_SECS )
 	{
 		dfPLWindowSecs = PL_DEFAULT_WINDOW_SECS;
 		dirty = 1;
 	}
 
-	if ( dfPLMaxPuffs > PL_MAX_PUFFS_LIMIT )
+	// Zero is invalid: the gate tests count >= limit, so a zero limit
+	// refuses every puff, and the menu's own minimum is 1.
+	if ( dfPLMaxPuffs == 0 || dfPLMaxPuffs > PL_MAX_PUFFS_LIMIT )
 	{
 		dfPLMaxPuffs = PL_DEFAULT_MAX_PUFFS;
 		dirty = 1;
@@ -96,9 +122,22 @@ __myevic__ void PLValidate()
 
 //-------------------------------------------------------------------------
 
+//-------------------------------------------------------------------------
+// The first hardware test showed the clock never trusted even right after
+// setting the time, and the stock RTCWriteRegister() drops a write without
+// a word if any RTC access wait times out. So the seal is written through
+// RTCWriteRegisterVerified(), which reads the hardware back and retries.
+//
+// This changes nothing about what is enforced: a seal that cannot be
+// verified is simply absent, exactly as before, and the gate fails closed
+// on it. What changes is that the failure is recorded, so the refusal
+// screen can say "Seal Failed" and the Diag page can show it.
+//-------------------------------------------------------------------------
+
 __myevic__ void PLSealClock()
 {
-	RTCWriteRegister( RTCSPARE_PL_SEAL, PL_SEAL_MAGIC );
+	PLSealResult = RTCWriteRegisterVerified( RTCSPARE_PL_SEAL, PL_SEAL_MAGIC,
+	                                         PL_SEAL_TRIES );
 }
 
 //-------------------------------------------------------------------------
@@ -171,7 +210,9 @@ __myevic__ int PLCheckFire()
 			// clock is set again over USB, which re-seals via SetRTC().
 			if ( dfPLWindowCount >= dfPLMaxPuffs )
 			{
-				PLStatus.reason = PL_BLOCK_NOCLOCK;
+				// Same refusal either way; only the explanation differs.
+				PLStatus.reason = ( PLSealResult < 0 ) ? PL_BLOCK_SEALFAIL
+				                                       : PL_BLOCK_NOCLOCK;
 				return 0;
 			}
 			PLStatus.reason = PL_ALLOW;
@@ -266,4 +307,38 @@ __myevic__ void PLGetStatus( PLStatus_t *s )
 {
 	*s = PLStatus;
 	s->used = dfPLWindowCount;
+}
+
+//-------------------------------------------------------------------------
+// Diag page snapshot. Writes nothing: no dataflash, no RTC register. The
+// one side effect is that PLClockTrusted() may fill the RAM cache for the
+// seal register from the hardware, which is what the next PLCheckFire()
+// would do anyway. The cache is therefore sampled BEFORE that, so the page
+// shows the state the gate was actually working from.
+//-------------------------------------------------------------------------
+
+__myevic__ void PLDiagSnapshot()
+{
+	S_RTC_TIME_DATA_T rtd;
+	PLDiag_t *d = &PLDiag;
+
+	d->rtcinit = gFlags.rtcinit;
+	d->noclock = gFlags.noclock;
+	d->has_x32 = gFlags.has_x32;
+	d->seal    = PLSealResult;
+
+	d->cached = RTCCachedRegister( RTCSPARE_PL_SEAL, &d->cache );
+
+	// Generous timeouts (2^2): the point is a definite answer.
+	d->hwErr = RTCReadRegisterRaw( RTCSPARE_PL_SEAL, &d->hw, 2 );
+
+	GetRTC( &rtd );
+	d->year = rtd.u32Year;
+
+	d->trusted = PLClockTrusted( &rtd );
+}
+
+__myevic__ const PLDiag_t *PLGetDiag()
+{
+	return &PLDiag;
 }

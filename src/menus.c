@@ -1489,8 +1489,28 @@ enum
 	PLMI_CLOSED,
 	PLMI_SHOW,
 	PLMI_USED,
+	PLMI_DIAG,
 	PLMI_BACK,
 	PLMI_COUNT
+};
+
+// Item indices for PLDiagMenu. The caption-only rows label the hex row
+// beneath them, because a 32-bit hex value is 48px and leaves no room for
+// a caption on its own row.
+enum
+{
+	PLDI_RTCINIT = 0,
+	PLDI_NOCLOCK,
+	PLDI_X32,
+	PLDI_YEAR,
+	PLDI_TRUST,
+	PLDI_SEAL,
+	PLDI_HW_CAPTION,
+	PLDI_HW,
+	PLDI_CACHE_CAPTION,
+	PLDI_CACHE,
+	PLDI_BACK,
+	PLDI_COUNT
 };
 
 // The stored window is seconds in a uint16_t, but an editor that steps one
@@ -1646,7 +1666,7 @@ __myevic__ void PLMenuOnClick()
 
 		default:
 			// PLMI_PUFFS is consumed by MenuDataAction() before this runs.
-			// PLMI_HOURS opens a submenu, PLMI_USED is read-only.
+			// PLMI_HOURS and PLMI_DIAG open submenus, PLMI_USED is read-only.
 			return;
 	}
 
@@ -1737,6 +1757,106 @@ __myevic__ void PLHoursOnClick()
 
 	UpdateDFTimer = 50;
 	gFlags.refresh_display = 1;
+}
+
+
+//-----------------------------------------------------------------------------
+// Diag page: read-only, for diagnosing the clock seal on a device.
+//
+// Values come from a snapshot (PLDiagSnapshot()) taken on entry and again
+// on every click, so "press fire" refreshes it. Drawing never touches the
+// RTC: a hardware read can wait for up to a few hundred ms, which must not
+// happen on every redraw.
+//-----------------------------------------------------------------------------
+
+__myevic__ static uint8_t *PLStrCpy( uint8_t *p, const uint8_t *s )
+{
+	while ( *s ) *p++ = *s++;
+	return p;
+}
+
+// Eight hex digits as font glyphs: digits are 0x0B+n, 'A'-'F' 0x9C+n.
+__myevic__ static uint8_t *PLHex( uint8_t *p, uint32_t v )
+{
+	int i, n;
+
+	for ( i = 28 ; i >= 0 ; i -= 4 )
+	{
+		n = ( v >> i ) & 15;
+		*p++ = ( n < 10 ) ? 0x0B + n : 0x9C - 10 + n;
+	}
+	return p;
+}
+
+// "None", "OK" or "Err", then a digit when there is one.
+__myevic__ static uint8_t *PLTagDigit( uint8_t *p, const uint8_t *tag, int n )
+{
+	p = PLStrCpy( p, tag );
+	if ( n ) *p++ = 0x0B + n;
+	return p;
+}
+
+__myevic__ void PLDiagMEnter()
+{
+	PLDiagSnapshot();
+}
+
+__myevic__ void PLDiagOnClick()
+{
+	if ( CurrentMenuItem == PLDI_BACK ) return;
+
+	PLDiagSnapshot();
+	gFlags.refresh_display = 1;
+}
+
+__myevic__ void PLDiagIDraw( int it, int line, int sel )
+{
+	const PLDiag_t *d = PLGetDiag();
+	uint8_t buf[12], *p = buf;
+	int v = -1;
+
+	switch ( it )
+	{
+		case PLDI_RTCINIT:	v = d->rtcinit;	break;
+		case PLDI_NOCLOCK:	v = d->noclock;	break;
+		case PLDI_X32:		v = d->has_x32;	break;
+		case PLDI_YEAR:		v = d->year;	break;
+		case PLDI_TRUST:	v = d->trusted;	break;
+
+		case PLDI_SEAL:
+			// None = not attempted this power-on, OKn = verified on try n,
+			// Errn = failed, n as in RTCWriteRegisterVerified().
+			if ( !d->seal )			p = PLTagDigit( p, String_None, 0 );
+			else if ( d->seal > 0 )	p = PLTagDigit( p, String_OK, d->seal );
+			else					p = PLTagDigit( p, String_Err, -d->seal );
+			break;
+
+		case PLDI_HW:
+			// Errn = the read itself failed, at stage n.
+			if ( d->hwErr )	p = PLTagDigit( p, String_Err, d->hwErr );
+			else			p = PLHex( p, d->hw );
+			break;
+
+		case PLDI_CACHE:
+			if ( d->cached )	p = PLHex( p, d->cache );
+			else				p = PLTagDigit( p, String_None, 0 );
+			break;
+
+		default:
+			// Caption-only rows and Back.
+			return;
+	}
+
+	if ( v >= 0 )	Value2Str( buf, v, 0, 0x0B, 0 );
+	else			*p = 0;
+
+	// Clear only under the value, so a caption to its left survives.
+	DrawFillRect( 62 - GetStringWidth( buf ), line, 63, line+12, 0 );
+	DrawStringRight( buf, 63, line+2 );
+
+	// The hex rows have no caption, so DrawMenu() drew no highlight.
+	if ( sel && ( it == PLDI_HW || it == PLDI_CACHE ) )
+		InvertRect( 0, line, 63, line+12 );
 }
 
 
@@ -2598,9 +2718,8 @@ const menu_t ProfileMenu =
 // range fits an int16_t, so unlike the flag byte this one can safely go
 // through the stock MITYPE_WORD editor.
 //
-// min is 1, not 0. PLValidate() would accept 0, and 0 means "every puff is
-// refused" because the gate tests count >= limit; that is a reachable state
-// but not one to hand out by holding the minus button. Long-pressing fire on
+// min is 1, not 0. 0 would mean "every puff is refused" because the gate
+// tests count >= limit, and PLValidate() rejects it at load for that reason. Long-pressing fire on
 // this item resets it to the compile-time default, via def2.
 const mvaluedesc_t PLMaxPuffsDesc =
 {
@@ -2664,6 +2783,33 @@ const menu_t PLHoursMenu =
 	}
 };
 
+// Item order must match the PLDI_* enum. Read-only: clicking any row only
+// refreshes the snapshot.
+const menu_t PLDiagMenu =
+{
+	String_Diag,
+	&PuffLimitMenu,
+	PLDiagMEnter+1,
+	PLDiagIDraw+1,
+	0,
+	PLDiagOnClick+1,
+	0,
+	PLDI_COUNT,
+	{
+		{ String_RtcInit, 0, 0, 0 },
+		{ String_NoClock, 0, 0, 0 },
+		{ String_X32, 0, 0, 0 },
+		{ String_Year, 0, 0, 0 },
+		{ String_Trust, 0, 0, 0 },
+		{ String_Seal, 0, 0, 0 },
+		{ String_Hardware, 0, 0, 0 },
+		{ 0, 0, 0, 0 },
+		{ String_Cache, 0, 0, 0 },
+		{ 0, 0, 0, 0 },
+		{ String_Back, 0, EVENT_PARENT_MENU, 0 }
+	}
+};
+
 // Item order must match the PLMI_* enum.
 const menu_t PuffLimitMenu =
 {
@@ -2684,6 +2830,7 @@ const menu_t PuffLimitMenu =
 		{ String_Closed, 0, 0, 0 },
 		{ String_Show, 0, 0, 0 },
 		{ String_Used, 0, 0, 0 },
+		{ String_Diag, &PLDiagMenu, 0, MACTION_SUBMENU },
 		{ String_Back, 0, EVENT_PARENT_MENU, 0 }
 	}
 };

@@ -1,6 +1,9 @@
-> **This fork's `pufflimit-gcc6` branch is the puff limiter built with the toolchain of upstream's era, for hardware testing. It has NOT been confirmed to boot on any device.**
+> **This fork's `pufflimit-gcc6` branch adds a puff limiter to myevic: N puffs per rolling window, a per-hour schedule, and a refusal screen with a countdown. It is experimental, but it boots and the limiter works on real hardware.**
 >
-> - ⚠️ The [`pufflimit`](../../tree/pufflimit) branch, built with a current GCC, did not boot on an eVic VTwo Mini (E115, HW 1.00). This branch exists to tell whether the modern toolchain was the cause: it keeps upstream's `Makefile`, `linker.ld` and `src/myevic.s`, and adds only the limiter source.
+> - Tested on a Wismec Predator 228 (W078, HW 1.00): boots, the limiter starts OFF with sane defaults (40 puffs, 2 h window, all hours, fail-closed), the clock seal verifies after setting the time, puffs are counted, and firing is refused at the limit with "Limit Reached" and a countdown. An eVic VTwo Mini (E115, HW 1.00) also boots this branch. Not yet tested: the hours schedule on its own, and behaviour across a battery pull.
+> - Configure it from the Limit menu (hold Fire and `+` to open the menus). Set the time first (Clock > Set Date/Time): the limiter only trusts a clock that was set by hand or over USB. Limit > Diag shows whether the clock is trusted.
+> - It is self-restraint, not a lock: it can be turned off from its own menu, and stock firmware can always be reflashed.
+> - Use this branch, not [`pufflimit`](../../tree/pufflimit). That one is built with a current GCC and did not boot on the E115; this one keeps upstream's `Makefile`, `linker.ld` and `src/myevic.s`, and adds only the limiter source.
 > - Build with `./build-gcc6.sh`, which fetches ARM GNU Embedded 6-2017-q2 (GCC 6.3.1), checks its SHA-256, builds into `build/`, and refuses to produce an image too big for the chip. `./build-gcc6.sh --upstream` builds upstream's own source with the same toolchain, for comparison.
 > - Back up your DataFlash and check your box code before flashing anything. Stock firmware can be restored by holding `+` while connecting USB.
 > - The limiter can only refuse to fire. Power regulation (`src/atomizer.c`) is unchanged. The Flappy Bird game is left out, because with it the image does not fit in ROM.
